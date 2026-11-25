@@ -230,6 +230,7 @@ class AirDropHandler(BaseHTTPRequestHandler):
         self.reply(200, {
             "ReceiverComputerName": self.server.name,
             "ReceiverMediaCapabilities": caps,
+            **self.server.reply_extra,
         })
         log(f"discovered by a nearby device (answered as '{self.server.name}')", "dim")
 
@@ -246,6 +247,15 @@ class AirDropHandler(BaseHTTPRequestHandler):
         sender = obj.get("SenderComputerName", "?")
         files = [f.get("FileName") for f in obj.get("Files", []) if isinstance(f, dict)]
         log(f"{sender} wants to send: {', '.join(files)}", "y")
+        ttype = obj.get("TransferType")
+        if ttype is not None and ttype != {"files": {}}:
+            log(f"  new TransferType: {ttype!r}  (bundle {obj.get('BundleID')})", "m")
+        known = {"TransferID", "TransferType", "SenderRecordData", "SenderID", "BundleID",
+                 "SenderComputerName", "SenderModelName", "Items", "ConvertMediaFormats",
+                 "FileIcon", "Files"}
+        extra = sorted(set(obj) - known)
+        if extra:
+            log(f"  unfamiliar /Ask keys: {', '.join(extra)}", "m")
         if self.server.reject:
             log("  -> rejecting (--reject)", "r")
             self.reply(403)
@@ -253,6 +263,7 @@ class AirDropHandler(BaseHTTPRequestHandler):
         self.reply(200, {
             "ReceiverModelName": self.server.model,
             "ReceiverComputerName": self.server.name,
+            **self.server.reply_extra,
         })
         log("accepted", "g")
 
@@ -334,6 +345,8 @@ def add_args(ap):
     ap.add_argument("--flags", default="1019", help="TXT flags value (our Mac advertises 1019)")
     ap.add_argument("--cert", choices=["rsa", "ec"], default="rsa", help="server certificate key type")
     ap.add_argument("--reject", action="store_true", help="decline every /Ask")
+    ap.add_argument("--reply-extra", help="JSON object (or file) merged into /Discover and /Ask replies, "
+                    "e.g. '{\"SupportsContactExchange\": true}'")
     ap.add_argument("--no-bonjour", action="store_true", help="skip mDNS (for local testing)")
 
 
@@ -352,6 +365,8 @@ def run(args):
     srv.name, srv.model, srv.reject = args.name, args.model, args.reject
     srv.session_dir, srv.counter = session_dir, 0
     srv.verbose, srv.out_dir = args.verbose, args.out
+    from .sender import parse_extra
+    srv.reply_extra = parse_extra(args.reply_extra)
 
     reg = None
     if not args.no_bonjour:

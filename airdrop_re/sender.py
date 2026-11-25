@@ -27,7 +27,7 @@ AWDL = "awdl0"
 UTIS = {
     ".png": "public.png", ".jpg": "public.jpeg", ".jpeg": "public.jpeg", ".heic": "public.heic",
     ".gif": "com.compuserve.gif", ".mp4": "public.mpeg-4", ".mov": "com.apple.quicktime-movie",
-    ".txt": "public.plain-text", ".pdf": "com.adobe.pdf", ".zip": "public.zip-archive",
+    ".txt": "public.plain-text", ".pdf": "com.adobe.pdf", ".zip": "public.zip-archive", ".vcf": "public.vcard",
 }
 
 
@@ -107,6 +107,16 @@ def discover(ctx, rx):
     return status, info
 
 
+def file_meta(p):
+    return {
+        "FileName": os.path.basename(p),
+        "FileType": UTIS.get(os.path.splitext(p)[1].lower(), "public.data"),
+        "FileBomPath": "./" + os.path.basename(p),
+        "FileIsDirectory": False,
+        "ConvertMediaFormats": False,
+    }
+
+
 def thumbnail(path):
     """Small JPEG preview via sips, if it's an image or video sips understands."""
     tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False).name
@@ -118,36 +128,37 @@ def thumbnail(path):
     return None
 
 
-def add_args(ap, listing=False):
-    if not listing:
-        ap.add_argument("files", nargs="+")
-        ap.add_argument("--to", required=True, help="part of the receiver's name, e.g. iPhone")
-    ap.add_argument("--name", default=socket.gethostname().split(".")[0] + " (AirDrop-RE)", help="sender name shown on the iPhone")
-    ap.add_argument("--format", choices=["dvzip", "cpio"], default="dvzip")
-    ap.add_argument("--browse-seconds", type=float, default=6)
-    ap.add_argument("--client-cert", choices=["auto", "none", "ec", "rsa"], default="auto",
-                    help="TLS client cert to present; auto tries none, ec, rsa")
-    ap.add_argument("--no-wake", action="store_true")
-    ap.add_argument("--include-self", action="store_true", help="also list our own receiver (port 8771)")
-    ap.add_argument("-v", "--verbose", action="store_true")
-    ap.set_defaults(listing=listing)
+def parse_extra(text):
+    """JSON object for extra plist keys. Strings "hex:..." become bytes."""
+    if not text:
+        return {}
+    import json
+    if os.path.isfile(text):
+        text = open(text).read()
+    def conv(v):
+        if isinstance(v, str) and v.startswith("hex:"):
+            return bytes.fromhex(v[4:])
+        if isinstance(v, dict):
+            return {k: conv(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [conv(x) for x in v]
+        return v
+    return conv(json.loads(text))
 
 
-def run(args):
-    if not args.listing and not all(os.path.isfile(p) for p in args.files):
-        sys.exit("every argument must be an existing file")
+def wake():
+    say("waking AirDrop (opening Finder's AirDrop window so macOS sends the BLE beacon)…", "dim")
+    subprocess.run(["open", "/System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app"])
+    time.sleep(2)
 
-    if not args.no_wake:
-        say("waking AirDrop (opening Finder's AirDrop window so macOS sends the BLE beacon)…", "dim")
-        subprocess.run(["open", "/System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app"])
-        time.sleep(2)
 
+def collect(args):
+    """Browse, /Discover every receiver; return the ones that answered."""
     skip = () if args.include_self else (8771,)
     say(f"browsing _airdrop._tcp on {AWDL} for {args.browse_seconds:.0f}s…", "dim")
-    receivers = find_receivers(args.browse_seconds, skip)
     named = []
     kinds = CERT_ORDER if args.client_cert == "auto" else [args.client_cert]
-    for rx in receivers:
+    for rx in find_receivers(args.browse_seconds, skip):
         status = info = None
         for kind in kinds:
             try:
@@ -170,37 +181,72 @@ def run(args):
         else:
             say(f"  • {rx['name']}", "c")
         named.append(rx)
+    return named
 
+
+def pick(named, to):
     if not named:
         say("No one answered. Is the iPhone unlocked with AirDrop on 'Everyone for 10 Minutes'?", "y")
         sys.exit(1)
-    if args.listing:
-        return
-    targets = [rx for rx in named if args.to.lower() in rx["name"].lower()]
+    targets = [rx for rx in named if to.lower() in rx["name"].lower()]
     if not targets:
-        sys.exit(f"no receiver matching {args.to!r}")
-    rx = targets[0]
+        sys.exit(f"no receiver matching {to!r}")
+    return targets[0]
 
-    paths = [os.path.abspath(p) for p in args.files]
-    files_meta = [{
-        "FileName": os.path.basename(p),
-        "FileType": UTIS.get(os.path.splitext(p)[1].lower(), "public.data"),
-        "FileBomPath": "./" + os.path.basename(p),
-        "FileIsDirectory": False,
-        "ConvertMediaFormats": False,
-    } for p in paths]
+
+def build_ask(args, files_meta, icon=None):
     ask = {
         "SenderComputerName": args.name,
-        "BundleID": "com.apple.finder",
+        "BundleID": getattr(args, "bundle_id", None) or "com.apple.finder",
         "SenderModelName": "MacBookPro17,1",
         "SenderID": secrets.token_hex(6),
         "ConvertMediaFormats": False,
         "Items": [],
         "Files": files_meta,
     }
-    icon = thumbnail(paths[0])
+    if getattr(args, "transfer_type", None):
+        ask["TransferType"] = {args.transfer_type: {}}
     if icon:
         ask["FileIcon"] = icon
+    ask.update(parse_extra(getattr(args, "ask_extra", None)))
+    return ask
+
+
+def add_args(ap, listing=False):
+    if not listing:
+        ap.add_argument("files", nargs="+")
+        ap.add_argument("--to", required=True, help="part of the receiver's name, e.g. iPhone")
+    ap.add_argument("--name", default=socket.gethostname().split(".")[0] + " (AirDrop-RE)", help="sender name shown on the iPhone")
+    ap.add_argument("--format", choices=["dvzip", "cpio"], default="dvzip")
+    ap.add_argument("--browse-seconds", type=float, default=6)
+    ap.add_argument("--client-cert", choices=["auto", "none", "ec", "rsa"], default="auto",
+                    help="TLS client cert to present; auto tries none, ec, rsa")
+    ap.add_argument("--no-wake", action="store_true")
+    ap.add_argument("--include-self", action="store_true", help="also list our own receiver (port 8771)")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    if not listing:
+        ap.add_argument("--bundle-id", help="BundleID in /Ask (default com.apple.finder)")
+        ap.add_argument("--transfer-type", help="TransferType enum case, e.g. files")
+        ap.add_argument("--ask-extra", help="JSON object (or file) of extra /Ask keys; \"hex:..\" strings become bytes")
+    ap.set_defaults(listing=listing)
+
+
+def run(args):
+    if not args.listing and not all(os.path.isfile(p) for p in args.files):
+        sys.exit("every argument must be an existing file")
+
+    if not args.no_wake:
+        wake()
+    named = collect(args)
+    if args.listing:
+        if not named:
+            say("No one answered. Is the iPhone unlocked with AirDrop on 'Everyone for 10 Minutes'?", "y")
+        return
+    rx = pick(named, args.to)
+
+    paths = [os.path.abspath(p) for p in args.files]
+    files_meta = [file_meta(p) for p in paths]
+    ask = build_ask(args, files_meta, thumbnail(paths[0]))
 
     conn = AWDLConnection(rx["addr"], rx["port"], rx["ctx"], timeout=120)
     say(f"Asking {rx['name']} to accept {', '.join(f['FileName'] for f in files_meta)}. Tap Accept on the iPhone.", "y")

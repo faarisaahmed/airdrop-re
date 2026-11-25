@@ -221,6 +221,25 @@ def browse(regtype="_airdrop._tcp", seconds=4.0, interface="awdl0"):
     return list(found.items())
 
 
+def browse_types(seconds=6.0, interface="awdl0"):
+    """DNS-SD meta-query: every service type currently advertised on the interface."""
+    found = set()
+
+    def cb(ref, flags, ifi, err, name, rt, domain, ctx):
+        if err == 0 and flags & kDNSServiceFlagsAdd:
+            proto = rt.decode().split(".")[0]
+            found.add(f"{name.decode()}.{proto}")
+    cbf = BrowseReply(cb)
+    ref = ctypes.c_void_p()
+    err = _lib.DNSServiceBrowse(ctypes.byref(ref), kDNSServiceFlagsIncludeAWDL,
+                                socket.if_nametoindex(interface), b"_services._dns-sd._udp", None, cbf, None)
+    if err:
+        raise OSError(f"DNSServiceBrowse failed: {err}")
+    _pump(ref, seconds)
+    _lib.DNSServiceRefDeallocate(ref)
+    return sorted(found)
+
+
 def resolve(name, regtype="_airdrop._tcp", domain="local.", interface="awdl0", seconds=3.0):
     """Resolve an instance to (hosttarget, port, txt dict) or None."""
     res = {}
