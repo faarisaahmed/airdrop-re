@@ -35,7 +35,7 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=f"airdrop-re {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    from . import probe, receiver, sender, sniff
+    from . import capture, probe, receiver, sender, sniff
     p = sub.add_parser("receive", help="show up in nearby share sheets and save incoming files")
     receiver.add_args(p)
     p.set_defaults(func=receiver.run, needs_awdl=True)
@@ -56,6 +56,10 @@ def main(argv=None):
     p.add_argument("--seconds", type=float, default=8)
     p.add_argument("--watch", action="store_true", help="keep polling and print new types as they appear")
     p.set_defaults(func=services, needs_awdl=True)
+
+    p = sub.add_parser("capture", help="research: guided BLE + AWDL recording (default: a NameDrop experiment)")
+    capture.add_args(p)
+    p.set_defaults(func=capture.run, needs_awdl=True)
 
     p = sub.add_parser("sniff", help="decode nearby Apple Bluetooth (Continuity) advertisements")
     sniff.add_args(p)
