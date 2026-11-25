@@ -62,8 +62,11 @@ class Registration:
     def _loop(self):
         fd = _lib.DNSServiceRefSockFD(self.ref)
         while not self._stop:
-            r, _, _ = select.select([fd], [], [], 0.5)
-            if r:
+            try:
+                r, _, _ = select.select([fd], [], [], 0.5)
+            except (OSError, ValueError):
+                return
+            if r and not self._stop:
                 _lib.DNSServiceProcessResult(self.ref)
 
     def close(self):
@@ -129,14 +132,18 @@ class HostRecord:
         if err:
             raise OSError(f"DNSServiceRegisterRecord failed: {err}")
         self._stop = False
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
         threading.Thread(target=self._watch, daemon=True).start()
 
     def _loop(self):
         fd = _lib.DNSServiceRefSockFD(self.conn)
         while not self._stop:
-            r, _, _ = select.select([fd], [], [], 0.5)
-            if r:
+            try:
+                r, _, _ = select.select([fd], [], [], 0.5)
+            except (OSError, ValueError):
+                return
+            if r and not self._stop:
                 _lib.DNSServiceProcessResult(self.conn)
 
     def _watch(self):
@@ -152,6 +159,7 @@ class HostRecord:
 
     def close(self):
         self._stop = True
+        self._thread.join(timeout=1)
         _lib.DNSServiceRefDeallocate(self.conn)
 
 
