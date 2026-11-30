@@ -271,8 +271,10 @@ def run(args):
                 say("    " + line, "dim")
         except Exception:
             say(f"    {data[:200]!r}", "dim")
+    if status == 401:
+        sys.exit("Declined on the receiving device.")
     if status != 200:
-        sys.exit(f"Declined (HTTP {status}).")
+        sys.exit(f"Refused (HTTP {status}).")
     if links:
         say("Link delivered.", "g")
         conn.close()

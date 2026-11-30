@@ -8,6 +8,11 @@ exchange / NameDrop, links, ...) without any Apple binaries.
 
 Nothing is uploaded: every probe stops after /Ask. Decline any prompt that
 appears on the device.
+
+Caveat from testing against iOS 18.4: iOS does NOT reject unknown cases, and
+after one declined prompt it silently stalls every further /Ask for a while.
+So against an iPhone only the first probe of a run means anything; run one
+case at a time with --cases.
 """
 import datetime
 import json

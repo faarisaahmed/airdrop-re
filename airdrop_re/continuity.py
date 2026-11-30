@@ -26,6 +26,7 @@ TYPES = {
     0x0F: "NearbyAction",
     0x10: "NearbyInfo",
     0x12: "FindMy",
+    0x16: "DeviceID?",   # 1 byte 0x00 + 7 bytes, stable for minutes; always present on AirPlay receivers
 }
 
 NEARBY_INFO_ACTIONS = {

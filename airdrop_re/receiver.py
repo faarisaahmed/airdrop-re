@@ -265,7 +265,7 @@ class AirDropHandler(BaseHTTPRequestHandler):
             log(f"  unfamiliar /Ask keys: {', '.join(extra)}", "m")
         if self.server.reject:
             log("  -> rejecting (--reject)", "r")
-            self.reply(403)
+            self.reply(401)  # what iOS returns when the user taps Decline
             return
         self.reply(200, {
             "ReceiverModelName": self.server.model,

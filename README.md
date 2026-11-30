@@ -15,9 +15,12 @@ $ airdrop send --to iPhone notes.txt
   • iPhone
 Asking iPhone to accept notes.txt. Tap Accept on the iPhone.
 Sent 1,204 bytes in 1.1s.
+
+$ airdrop send --to iPhone https://example.com
+Link delivered.
 ```
 
-> **Status:** early research project. Tested with an M1 Mac on macOS 13.5 and an iPhone 11 Pro Max on iOS 18.4, in AirDrop's *Everyone for 10 Minutes* mode. *Contacts Only* mode needs Apple-signed identity certificates and isn't supported.
+> **Status:** early research project. Tested with an M1 Mac on macOS 13.5, a Mac mini on macOS 26 and an iPhone 11 Pro Max on iOS 18.4, in AirDrop's *Everyone for 10 Minutes* mode. *Contacts Only* mode needs Apple-signed identity certificates and isn't supported.
 
 ## Setup
 
@@ -41,6 +44,22 @@ On the iPhone, open **Control Center → AirDrop → Everyone for 10 Minutes**. 
 | `airdrop list` | Lists nearby devices that can receive |
 | `airdrop send --to <name> <files or links…>` | Sends files, or web links, to the first nearby device whose name contains `<name>` |
 | `airdrop sniff` | Decodes nearby Apple Bluetooth LE (Continuity) advertisements live |
+
+Received links are printed and appended to `links.txt` in the output folder. Nothing is opened automatically.
+
+### Research commands
+
+These are for studying the protocol on **devices you own**.
+
+| Command | What it does |
+|---|---|
+| `airdrop receive -v --reply-extra '{"Key": true}'` | Prints every message in plaintext and adds extra keys to our replies |
+| `airdrop send … --transfer-type T --ask-extra JSON` | Sends a modified `/Ask` |
+| `airdrop probe --to <name>` | Sends `/Ask` with a series of `TransferType` guesses and times each answer. Nothing is uploaded |
+| `airdrop services [--watch]` | Lists every Bonjour service type advertised over AWDL |
+| `airdrop capture` | Guided recording of BLE advertisements and AWDL services. Press Enter to mark each step of an experiment |
+
+Raw sessions, probe results and captures are kept in `~/.airdrop-re/`.
 
 Useful flags:
 - `-v` / `--verbose` prints every protocol message in plaintext.
@@ -70,6 +89,8 @@ On a Mac, macOS runs layers 1 and 2 for us. This project implements layers 3 and
 - [x] Send to iPhone (iOS 18)
 - [x] Decode the `x-dvzip` upload format
 - [x] Send and receive links
+- [ ] NameDrop: find what triggers it (needs a raw BLE capture)
+- [ ] macOS 26's "application service pairing" layer for AirDrop (see [PROTOCOL.md §7](docs/PROTOCOL.md))
 - [ ] Decode the TXT `flags` capability bitfield
 - [ ] Throughput: our receiver gets ~20 Mbit/s vs ~185 Mbit/s between Apple devices
 - [ ] Linux, starting with a Raspberry Pi: our own AWDL link layer and BLE beacon
