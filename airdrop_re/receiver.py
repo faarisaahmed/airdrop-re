@@ -108,6 +108,12 @@ def sniff_image_ext(b: bytes):
     return "bin"
 
 
+def links_in(ask):
+    """URLs carried inside /Ask. Control characters are dropped: they're untrusted text."""
+    return ["".join(c for c in item if c.isprintable())
+            for item in ask.get("Items") or [] if isinstance(item, str)]
+
+
 class AirDropHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "AirDrop/1.0"
@@ -246,9 +252,10 @@ class AirDropHandler(BaseHTTPRequestHandler):
                 log(f"    thumbnail saved: {p}", "y")
         sender = obj.get("SenderComputerName", "?")
         files = [f.get("FileName") for f in obj.get("Files", []) if isinstance(f, dict)]
-        log(f"{sender} wants to send: {', '.join(files)}", "y")
+        links = links_in(obj)
+        log(f"{sender} wants to send: {', '.join([str(f) for f in files] + links) or '(nothing listed)'}", "y")
         ttype = obj.get("TransferType")
-        if ttype is not None and ttype != {"files": {}}:
+        if ttype is not None and ttype not in ({"files": {}}, {"links": {}}):
             log(f"  new TransferType: {ttype!r}  (bundle {obj.get('BundleID')})", "m")
         known = {"TransferID", "TransferType", "SenderRecordData", "SenderID", "BundleID",
                  "SenderComputerName", "SenderModelName", "Items", "ConvertMediaFormats",
@@ -266,6 +273,13 @@ class AirDropHandler(BaseHTTPRequestHandler):
             **self.server.reply_extra,
         })
         log("accepted", "g")
+        # Links arrive complete in /Ask; no /Upload follows.
+        if links:
+            path = os.path.join(self.server.out_dir, "links.txt")
+            with open(path, "a") as f:
+                f.writelines(link + "\n" for link in links)
+            for link in links:
+                log(f"link: {link}  (added to {path})", "g")
 
     def upload(self):
         stem = self.stem("upload")

@@ -107,6 +107,10 @@ def discover(ctx, rx):
     return status, info
 
 
+def is_link(arg):
+    return arg.lower().startswith(("http://", "https://"))
+
+
 def file_meta(p):
     return {
         "FileName": os.path.basename(p),
@@ -214,7 +218,7 @@ def build_ask(args, files_meta, icon=None):
 
 def add_args(ap, listing=False):
     if not listing:
-        ap.add_argument("files", nargs="+")
+        ap.add_argument("files", nargs="+", help="files, or http(s) links")
         ap.add_argument("--to", required=True, help="part of the receiver's name, e.g. iPhone")
     ap.add_argument("--name", default=socket.gethostname().split(".")[0] + " (AirDrop-RE)", help="sender name shown on the iPhone")
     ap.add_argument("--format", choices=["dvzip", "cpio"], default="dvzip")
@@ -232,8 +236,11 @@ def add_args(ap, listing=False):
 
 
 def run(args):
-    if not args.listing and not all(os.path.isfile(p) for p in args.files):
-        sys.exit("every argument must be an existing file")
+    links = [] if args.listing else [a for a in args.files if is_link(a)]
+    if links and len(links) != len(args.files):
+        sys.exit("send links and files separately")
+    if not args.listing and not links and not all(os.path.isfile(p) for p in args.files):
+        sys.exit("every argument must be an existing file or an http(s) link")
 
     if not args.no_wake:
         wake()
@@ -244,12 +251,17 @@ def run(args):
         return
     rx = pick(named, args.to)
 
-    paths = [os.path.abspath(p) for p in args.files]
+    paths = [] if links else [os.path.abspath(p) for p in args.files]
     files_meta = [file_meta(p) for p in paths]
-    ask = build_ask(args, files_meta, thumbnail(paths[0]))
+    ask = build_ask(args, files_meta, thumbnail(paths[0]) if paths else None)
+    if links:
+        # A link transfer is complete once /Ask is accepted.
+        ask["Items"] = links
+        ask["TransferType"] = {"links": {}}
+    what = ", ".join(links or [f["FileName"] for f in files_meta])
 
     conn = AWDLConnection(rx["addr"], rx["port"], rx["ctx"], timeout=120)
-    say(f"Asking {rx['name']} to accept {', '.join(f['FileName'] for f in files_meta)}. Tap Accept on the iPhone.", "y")
+    say(f"Asking {rx['name']} to accept {what}. Tap Accept on the iPhone.", "y")
     status, data = post(conn, "/Ask", plistlib.dumps(ask, fmt=plistlib.FMT_BINARY), timeout=120)
     if args.verbose:
         say(f"/Ask -> HTTP {status}", "g" if status == 200 else "r")
@@ -261,6 +273,10 @@ def run(args):
             say(f"    {data[:200]!r}", "dim")
     if status != 200:
         sys.exit(f"Declined (HTTP {status}).")
+    if links:
+        say("Link delivered.", "g")
+        conn.close()
+        return
 
     body = io.BytesIO()
     archive = [("./" + os.path.basename(p), p) for p in paths]

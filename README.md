@@ -39,7 +39,7 @@ On the iPhone, open **Control Center → AirDrop → Everyone for 10 Minutes**. 
 |---|---|
 | `airdrop receive` | Shows up as a separate device in nearby share sheets and saves incoming files to `~/Downloads/AirDrop-RE` |
 | `airdrop list` | Lists nearby devices that can receive |
-| `airdrop send --to <name> <files…>` | Sends files to the first nearby device whose name contains `<name>` |
+| `airdrop send --to <name> <files or links…>` | Sends files, or web links, to the first nearby device whose name contains `<name>` |
 | `airdrop sniff` | Decodes nearby Apple Bluetooth LE (Continuity) advertisements live |
 
 Useful flags:
@@ -69,6 +69,7 @@ On a Mac, macOS runs layers 1 and 2 for us. This project implements layers 3 and
 - [x] Receive from iPhone (iOS 18)
 - [x] Send to iPhone (iOS 18)
 - [x] Decode the `x-dvzip` upload format
+- [x] Send and receive links
 - [ ] Decode the TXT `flags` capability bitfield
 - [ ] Throughput: our receiver gets ~20 Mbit/s vs ~185 Mbit/s between Apple devices
 - [ ] Linux, starting with a Raspberry Pi: our own AWDL link layer and BLE beacon
