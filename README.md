@@ -2,7 +2,7 @@
 
 An independent, open-source implementation of the **AirDrop** protocol, written from scratch in Python.
 
-Receive files from an iPhone, and send files to one, from your Mac's terminal. It uses our own code for discovery, TLS and the transfer format, and doesn't go through Apple's AirDrop service. Everything we learned along the way is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
+Receive files from an iPhone, and send files to one, from your Mac's terminal, or from Linux with an open AWDL implementation ([docs/LINUX.md](docs/LINUX.md)). It uses our own code for discovery, TLS and the transfer format, and doesn't go through Apple's AirDrop service. Everything we learned along the way is documented in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ```
 $ airdrop receive
@@ -38,7 +38,7 @@ The Mac does the AirDrop part with this project's own code; the browser only tal
 
 ## Setup
 
-Requirements: a Mac with Wi-Fi turned on and Python 3.9 or newer.
+Requirements: a Mac with Wi-Fi turned on and Python 3.9 or newer. For Linux, see [docs/LINUX.md](docs/LINUX.md).
 
 ```
 git clone https://github.com/faarisaahmed/airdrop-re.git
@@ -46,7 +46,7 @@ cd airdrop-re
 ./setup.sh
 ```
 
-This creates a virtualenv and links an `airdrop` command into `~/.local/bin`.
+This creates a virtualenv and links an `airdrop` command into `~/.local/bin`. Run `airdrop doctor` to check that everything is in place.
 
 ## Usage
 
@@ -59,6 +59,7 @@ On the iPhone, open **Control Center → AirDrop → Everyone for 10 Minutes**. 
 | `airdrop bridge` | Serves a web page that lets any device on your network send to and receive from nearby Apple devices |
 | `airdrop send --to <name> <files or links…>` | Sends files, or web links, to the first nearby device whose name contains `<name>` |
 | `airdrop sniff` | Decodes nearby Apple Bluetooth LE (Continuity) advertisements live |
+| `airdrop doctor` | Checks the interface, mDNS, Bluetooth and tools, and says what to fix |
 
 Received links are printed and appended to `links.txt` in the output folder. Nothing is opened automatically.
 
@@ -91,10 +92,12 @@ AirDrop is a stack of four layers:
 3. **Bonjour (mDNS/DNS-SD) over AWDL.** Receivers advertise `_airdrop._tcp`.
 4. **HTTPS (TLS 1.3).** The sender calls `POST /Discover`, then `/Ask` (the receiver shows Accept/Decline), then `/Upload` with the files.
 
-On a Mac, macOS runs layers 1 and 2 for us. This project implements layers 3 and 4 from scratch:
+On a Mac, macOS runs layers 1 and 2 for us; on Linux, OWL or owly provides layer 2 and BlueZ layer 1. This project implements layers 3 and 4 from scratch:
 - `airdrop_re/bonjour.py` is a ctypes binding to `dns_sd` that registers services and a private hostname on `awdl0`.
 - `airdrop_re/receiver.py` is our own TLS server.
 - `airdrop_re/sender.py` is our own client.
+- `airdrop_re/mdns_zeroconf.py` is the same mDNS API on top of python-zeroconf, for Linux.
+- `airdrop_re/cpio.py` extracts uploads as they stream in, refusing paths that escape the output folder.
 - `airdrop_re/dvzip.py` encodes and decodes the `application/x-dvzip` transfer format current iOS uses, which isn't documented in the earlier research we found.
 
 ## Roadmap
@@ -109,12 +112,15 @@ On a Mac, macOS runs layers 1 and 2 for us. This project implements layers 3 and
 - [ ] Decode the TXT `flags` capability bitfield
 - [x] Web bridge: AirDrop from any browser on the network
 - [ ] Throughput: measure a large iPhone → bridge transfer (see [PROTOCOL.md §9](docs/PROTOCOL.md))
-- [ ] Linux, starting with a Raspberry Pi: our own AWDL link layer and BLE beacon
+- [x] Linux code path: zeroconf mDNS, BlueZ wake beacon, pure-Python extraction ([docs/LINUX.md](docs/LINUX.md))
+- [ ] Linux: first iPhone transfer on real hardware (needs a USB Wi-Fi adapter AWDL can drive)
 - [ ] Windows
 
 ## Prior work
 
 Earlier academic work on AirDrop and AWDL by the [Open Wireless Link](https://owlink.org) project (TU Darmstadt SEEMOO lab), including OpenDrop and OWL, mapped much of this protocol in 2019. iOS has changed since then: TLS 1.3, a new upload format, and different certificate handling. This project documents the current behavior.
+
+On Linux, [owly](https://github.com/t4t5/owly) and [airdrop-mt7921](https://github.com/jedbillyb/airdrop-mt7921) (2026) have AirDrop working with recent iPhones on top of open AWDL implementations. airdrop-re can run on the same link layers.
 
 ## Legal
 

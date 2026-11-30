@@ -1,2 +1,2 @@
 """airdrop-re: an independent, open implementation of the AirDrop protocol."""
-__version__ = "0.3.0"
+__version__ = "0.4.0"

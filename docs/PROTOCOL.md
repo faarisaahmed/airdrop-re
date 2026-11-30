@@ -25,6 +25,21 @@ Apple devices advertise manufacturer data under company ID `0x004C`. The data is
 | `0x16` | device ID? | `00` + 7 bytes. Stable for minutes at a time. Always present on AirPlay receivers, and sometimes sent alone. **Not** a NameDrop trigger (see §8) |
 | `0x1C` | unknown | |
 
+### The wake beacon
+
+iPhones only start advertising `_airdrop._tcp` after they see a sender's AirDrop advertisement. Its manufacturer data is:
+
+```
+4c 00                     Apple company ID
+05 12                     Continuity type 0x05 (AirDrop), 18 bytes
+00 00 00 00 00 00 00 00   zero
+01                        version
+xx xx  xx xx  xx xx  xx xx  truncated SHA-256 of Apple ID, phone, email, email2
+00
+```
+
+On Linux, `airdrop send` broadcasts it with zeroed hashes through BlueZ. Whether iOS needs real hashes in *Everyone* mode is untested. **?**
+
 ## 2. AWDL addressing
 
 - All AirDrop traffic is IPv6 link-local on `awdl0`.

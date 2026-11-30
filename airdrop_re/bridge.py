@@ -26,38 +26,34 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import sender
+from . import sender, system
 from .bridge_page import PAGE
-from .receiver import DEFAULT_OUT, STATE, AirDropServer, Receiver, log
+from .receiver import DEFAULT_OUT, AirDropServer, Receiver, log
 
 DECIDE_TIMEOUT = 90       # seconds an incoming request waits for Accept/Decline on the page
 MAX_STAGE_BYTES = 8 << 30  # largest single file the page may upload
 
 
 def jpeg_thumb(data):
-    """iOS sends FileIcon as JPEG 2000, which most browsers can't show. Convert with sips."""
+    """iOS sends FileIcon as JPEG 2000, which most browsers can't show."""
     if not data:
         return None
     if data[:3] == b"\xff\xd8\xff":
         return data
-    d = tempfile.mkdtemp()
-    try:
-        src, dst = os.path.join(d, "in.jp2"), os.path.join(d, "out.jpg")
-        open(src, "wb").write(data)
-        r = subprocess.run(["sips", "-Z", "320", "-s", "format", "jpeg", src, "--out", dst],
-                           capture_output=True)
-        return open(dst, "rb").read() if r.returncode == 0 and os.path.exists(dst) else None
-    finally:
-        shutil.rmtree(d, ignore_errors=True)
+    return system.to_jpeg(data, 320)
 
 
 def lan_addresses():
+    """This machine's LAN IPv4 addresses (found without sending anything)."""
     out = []
-    for ifname in ("en0", "en1", "en2"):
-        r = subprocess.run(["ipconfig", "getifaddr", ifname], capture_output=True, text=True)
-        ip = r.stdout.strip()
-        if ip:
-            out.append(ip)
+    if system.IS_MAC:
+        for ifname in ("en0", "en1", "en2"):
+            ip = subprocess.run(["ipconfig", "getifaddr", ifname], capture_output=True, text=True).stdout.strip()
+            if ip:
+                out.append(ip)
+    else:
+        r = subprocess.run(["hostname", "-I"], capture_output=True, text=True)
+        out = [a for a in r.stdout.split() if "." in a]
     return out
 
 

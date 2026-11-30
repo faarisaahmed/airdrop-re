@@ -5,7 +5,6 @@ import json
 import os
 import plistlib
 import ssl
-import tempfile
 import threading
 import time
 

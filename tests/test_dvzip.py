@@ -1,9 +1,8 @@
 import io
 import os
-import subprocess
 import tempfile
 
-from airdrop_re import dvzip
+from airdrop_re import cpio, dvzip
 
 
 def roundtrip(data: bytes):
@@ -16,7 +15,9 @@ def roundtrip(data: bytes):
         open(enc, "wb").write(body.getvalue())
         dvzip.decode_file(enc, os.path.join(d, "out.cpio"))
         os.mkdir(os.path.join(d, "x"))
-        subprocess.run(["tar", "-xf", os.path.join(d, "out.cpio"), "-C", os.path.join(d, "x")], check=True)
+        x = cpio.Extractor(os.path.join(d, "x"))
+        x.feed(open(os.path.join(d, "out.cpio"), "rb").read())
+        x.close()
         return open(os.path.join(d, "x", "f.bin"), "rb").read()
 
 

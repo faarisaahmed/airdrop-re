@@ -33,7 +33,7 @@ def add_args(ap):
 
 def run(args):
     from bleak import BleakScanner
-    from . import bonjour
+    from . import system
 
     out = os.path.join(STATE, "captures", datetime.datetime.now().strftime("%Y%m%d-%H%M%S") + "-" + args.name)
     os.makedirs(out, exist_ok=True)
@@ -64,7 +64,7 @@ def run(args):
         seen = set()
         while not stop.is_set():
             try:
-                types = bonjour.browse_types(3)
+                types = system.mdns().browse_types(3, interface=system.IFACE)
             except Exception as e:
                 event("services_error", error=repr(e))
                 time.sleep(2)

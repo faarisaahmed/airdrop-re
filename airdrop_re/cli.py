@@ -1,41 +1,41 @@
 """`airdrop` command line: receive, send, list, bridge, probe, services, capture, sniff."""
 import argparse
-import platform
-import socket
 import sys
 
 from . import __version__
 
 
 def preflight():
-    if platform.system() != "Darwin":
-        sys.exit("airdrop-re currently needs macOS (it uses the Mac's awdl0 interface). Linux support is planned.")
-    try:
-        socket.if_nametoindex("awdl0")
-    except OSError:
-        sys.exit("No awdl0 interface found. Is Wi-Fi turned on?")
+    from . import system
+    if not (system.IS_MAC or system.IS_LINUX):
+        sys.exit("airdrop-re runs on macOS and Linux. On other devices, use `airdrop bridge` on a Mac.")
+    if not system.has_iface():
+        if system.IS_MAC:
+            sys.exit("No awdl0 interface found. Is Wi-Fi turned on?")
+        sys.exit(f"No {system.IFACE} interface. On Linux, start an AWDL implementation (OWL or owly) first; "
+                 "see docs/LINUX.md. Run `airdrop doctor` for details.")
 
 
 def services(args):
-    from . import bonjour
+    from . import system
     seen = set()
     while True:
-        for t in bonjour.browse_types(args.seconds):
+        for t in system.mdns().browse_types(args.seconds, interface=system.IFACE):
             if t not in seen:
                 seen.add(t)
                 print(t, flush=True)
         if not args.watch:
             break
     if not seen:
-        print("(nothing advertised on awdl0 right now)")
+        print(f"(nothing advertised on {system.IFACE} right now)")
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(prog="airdrop", description="Open-source AirDrop for your Mac's terminal.")
+    ap = argparse.ArgumentParser(prog="airdrop", description="Open-source AirDrop for macOS and Linux.")
     ap.add_argument("--version", action="version", version=f"airdrop-re {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    from . import bridge, capture, probe, receiver, sender, sniff
+    from . import bridge, capture, doctor, probe, receiver, sender, sniff
     p = sub.add_parser("receive", help="show up in nearby share sheets and save incoming files")
     receiver.add_args(p)
     p.set_defaults(func=receiver.run, needs_awdl=True)
@@ -64,6 +64,9 @@ def main(argv=None):
     p = sub.add_parser("capture", help="research: guided BLE + AWDL recording (default: a NameDrop experiment)")
     capture.add_args(p)
     p.set_defaults(func=capture.run, needs_awdl=True)
+
+    p = sub.add_parser("doctor", help="check this machine's setup (interface, mDNS, Bluetooth, tools)")
+    p.set_defaults(func=doctor.run, needs_awdl=False)
 
     p = sub.add_parser("sniff", help="decode nearby Apple Bluetooth (Continuity) advertisements")
     sniff.add_args(p)

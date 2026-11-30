@@ -12,16 +12,13 @@ import plistlib
 import secrets
 import socket
 import ssl
-import subprocess
 import sys
-import tempfile
 import time
 
-from . import bonjour, dvzip
+from . import dvzip, system
 from .receiver import CERT_DIR, ensure_cert, summarize
 
-SO_RECV_ANYIF = 0x1104
-AWDL = "awdl0"
+AWDL = system.IFACE
 
 UTIS = {
     ".png": "public.png", ".jpg": "public.jpeg", ".jpeg": "public.jpeg", ".heic": "public.heic",
@@ -36,7 +33,7 @@ def say(msg, color=""):
 
 
 class AWDLConnection(http.client.HTTPSConnection):
-    """HTTPS over awdl0 with a scoped link-local address and SO_RECV_ANYIF."""
+    """HTTPS over the AWDL interface with a scoped link-local address."""
 
     def __init__(self, addr, port, ctx, timeout=10):
         super().__init__(addr, port, context=ctx, timeout=timeout)
@@ -44,8 +41,7 @@ class AWDLConnection(http.client.HTTPSConnection):
 
     def connect(self):
         s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
-        s.setsockopt(socket.SOL_SOCKET, SO_RECV_ANYIF, 1)
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        system.prepare_socket(s)
         s.settimeout(self.timeout)
         s.connect((self._addr, self.port, 0, socket.if_nametoindex(AWDL)))
         self.sock = self._context.wrap_socket(s, server_hostname=None)
@@ -79,14 +75,15 @@ def post(conn, path, body=b"", headers=None, timeout=None):
 
 def find_receivers(seconds, skip_ports=()):
     out = []
-    for name, dom in bonjour.browse(seconds=seconds):
-        r = bonjour.resolve(name, domain=dom)
+    mdns = system.mdns()
+    for name, dom in mdns.browse(seconds=seconds, interface=AWDL):
+        r = mdns.resolve(name, domain=dom, interface=AWDL)
         if not r:
             continue
         host, port, txt = r
         if port in skip_ports:
             continue
-        addr = bonjour.addr_v6(host)
+        addr = mdns.addr_v6(host, interface=AWDL)
         if addr:
             out.append({"instance": name, "host": host, "port": port, "txt": txt, "addr": addr})
     return out
@@ -122,14 +119,8 @@ def file_meta(p):
 
 
 def thumbnail(path):
-    """Small JPEG preview via sips, if it's an image or video sips understands."""
-    tmp = tempfile.NamedTemporaryFile(suffix=".jpg", delete=False).name
-    r = subprocess.run(["sips", "-Z", "540", "-s", "format", "jpeg", path, "--out", tmp], capture_output=True)
-    if r.returncode == 0 and os.path.getsize(tmp) > 0:
-        data = open(tmp, "rb").read()
-        os.unlink(tmp)
-        return data
-    return None
+    """Small JPEG preview, if it's an image this OS can read."""
+    return system.to_jpeg(path, 540)
 
 
 def parse_extra(text):
@@ -151,9 +142,7 @@ def parse_extra(text):
 
 
 def wake():
-    say("waking AirDrop (opening Finder's AirDrop window so macOS sends the BLE beacon)…", "dim")
-    subprocess.run(["open", "/System/Library/CoreServices/Finder.app/Contents/Applications/AirDrop.app"])
-    time.sleep(2)
+    system.wake(lambda m: say(m, "dim"))
 
 
 def collect(args):

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airdrop-re"
-version = "0.3.0"
-description = "An independent, open implementation of the AirDrop protocol (receive and send from the terminal)."
+version = "0.4.0"
+description = "An independent, open implementation of the AirDrop protocol for macOS and Linux."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -13,6 +13,8 @@ dependencies = []
 
 [project.optional-dependencies]
 sniff = ["bleak>=0.21"]
+linux = ["zeroconf>=0.132", "Pillow>=10"]
+test = ["pytest>=7"]
 
 [project.scripts]
 airdrop = "airdrop_re.cli:main"

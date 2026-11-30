@@ -16,10 +16,10 @@ import subprocess
 import sys
 import shutil
 import threading
+import zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import dvzip
-from .bonjour import HostRecord, Registration
+from . import cpio, dvzip, system
 
 STATE = os.path.expanduser("~/.airdrop-re")
 CERT_DIR = os.path.join(STATE, "certs")
@@ -74,17 +74,16 @@ def fmt_val(v, max_bytes):
 
 
 def decode_cms(blob: bytes, workdir: str, stem: str):
-    """SenderRecordData is a CMS-signed plist; let macOS unwrap it."""
-    src = os.path.join(workdir, stem + ".p7")
-    with open(src, "wb") as f:
+    """SenderRecordData is a CMS-signed plist."""
+    with open(os.path.join(workdir, stem + ".p7"), "wb") as f:
         f.write(blob)
-    r = subprocess.run(["security", "cms", "-D", "-i", src], capture_output=True)
-    if r.returncode != 0 or not r.stdout:
+    content = system.unwrap_cms(blob)
+    if not content:
         return None
     try:
-        return plistlib.loads(r.stdout)
+        return plistlib.loads(content)
     except Exception:
-        return r.stdout
+        return content
 
 
 def unique_path(path):
@@ -291,20 +290,22 @@ class AirDropHandler(BaseHTTPRequestHandler):
         out = os.path.join(self.server.session_dir, stem + "-files")
         os.makedirs(out, exist_ok=True)
         ctype = self.headers.get("Content-Type", "")
-        # Decode x-dvzip as it arrives, so a big video is written to disk once.
+        # Decode and extract while the body arrives: each file is written to disk once.
         dec = dvzip.StreamDecoder() if ctype == "application/x-dvzip" else None
-        archive = os.path.join(self.server.session_dir, stem + (".cpio" if dec else ".archive"))
+        gz = zlib.decompressobj(31) if ctype == "application/x-cpio" else None
+        ext = cpio.Extractor(out)
         total = 0
         t0 = datetime.datetime.now()
         try:
-            with open(archive, "wb") as f:
-                for chunk in self.iter_body():
-                    total += len(chunk)
-                    f.write(dec.feed(chunk) if dec else chunk)
+            for chunk in self.iter_body():
+                total += len(chunk)
+                ext.feed(dec.feed(chunk) if dec else gz.decompress(chunk) if gz else chunk)
             if dec:
                 dec.close()
+            ext.close()
         except Exception as e:
             log(f"    upload failed after {total:,} bytes: {e!r}", "r")
+            ext._finish()
             self.reply(500)
             return
         secs = max((datetime.datetime.now() - t0).total_seconds(), 1e-6)
@@ -312,19 +313,24 @@ class AirDropHandler(BaseHTTPRequestHandler):
             log(f"    received {total:,} bytes in {secs:.2f}s ({total * 8 / secs / 1e6:.0f} Mbit/s)", "y")
             if dec:
                 log(f"    dvzip: {dec.blocks} blocks ({dec.raw} stored raw) -> {dec.total:,} bytes of cpio", "dim")
-        r = subprocess.run(["tar", "-xf", archive, "-C", out], capture_output=True, text=True)
-        if r.returncode == 0:
-            os.unlink(archive)
-            for dp, _, fns in os.walk(out):
-                for fn in fns:
-                    if fn.startswith("._"):
-                        continue
-                    dest = unique_path(os.path.join(self.server.out_dir, fn))
-                    shutil.move(os.path.join(dp, fn), dest)
-                    log(f"saved {dest} ({os.path.getsize(dest):,} bytes)", "g")
-                    self.server.on_file(dest, getattr(self, "ask_info", None))
-        else:
-            log(f"    extract failed: {r.stderr.strip()}", "r")
+        # Move each top-level item (file or folder) into the output folder.
+        tops = []
+        for rel in ext.files + ext.dirs:
+            top = rel.split(os.sep)[0]
+            if top not in tops:
+                tops.append(top)
+        for top in tops:
+            dest = unique_path(os.path.join(self.server.out_dir, top))
+            shutil.move(os.path.join(out, top), dest)
+            size = os.path.getsize(dest) if os.path.isfile(dest) else sum(
+                os.path.getsize(os.path.join(dp, f)) for dp, _, fs in os.walk(dest) for f in fs)
+            log(f"saved {dest} ({size:,} bytes)", "g")
+            if os.path.isfile(dest):
+                self.server.on_file(dest, getattr(self, "ask_info", None))
+            else:
+                for dp, _, fs in os.walk(dest):
+                    for f in fs:
+                        self.server.on_file(os.path.join(dp, f), getattr(self, "ask_info", None))
         self.reply(200)
 
 
@@ -359,12 +365,7 @@ class AirDropServer(ThreadingHTTPServer):
         super().finish_request(tls, client_address)
 
     def server_bind(self):
-        # awdl0 is a "restricted" interface on macOS: without SO_RECV_ANYIF the
-        # kernel answers every incoming SYN with RST (seen in discovery2.pcap).
-        SO_RECV_ANYIF = 0x1104
-        self.socket.setsockopt(socket.SOL_SOCKET, SO_RECV_ANYIF, 1)
-        # Accepted sockets inherit this; a bigger window helps on AWDL's high-latency hops.
-        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
+        system.prepare_socket(self.socket)  # accepted sockets inherit these options
         super().server_bind()
 
     def handle_error(self, request, client_address):
@@ -414,17 +415,18 @@ class Receiver:
             def host_status(err, name, addr):
                 if not args.verbose and not err:
                     return
-                log(f"Bonjour: host {name} -> {addr} on awdl0" + (f" (error {err})" if err else ""),
+                log(f"Bonjour: host {name} -> {addr} on {system.IFACE}" + (f" (error {err})" if err else ""),
                     "r" if err else "g")
-            self.host_rec = HostRecord(hostname, on_status=host_status)
+            mdns = system.mdns()
+            self.host_rec = mdns.HostRecord(hostname, interface=system.IFACE, on_status=host_status)
 
             def status(err, name, domain):
                 if err == 0 and args.verbose:
-                    log(f"Bonjour: registered {name}._airdrop._tcp.{domain} on awdl0", "g")
+                    log(f"Bonjour: registered {name}._airdrop._tcp.{domain} on {system.IFACE}", "g")
                 elif err:
                     log(f"Bonjour: registration error {err}", "r")
-            self.reg = Registration(secrets.token_hex(6), "_airdrop._tcp", args.port, {"flags": args.flags},
-                                    on_status=status, host=hostname)
+            self.reg = mdns.Registration(secrets.token_hex(6), "_airdrop._tcp", args.port, {"flags": args.flags},
+                                         interface=system.IFACE, on_status=status, host=hostname)
 
     def serve_forever(self):
         self.srv.serve_forever()
