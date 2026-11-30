@@ -145,3 +145,14 @@ A Mac on macOS 26.3.1 advertises two more Bonjour services on AWDL alongside `_a
 | 3.47 s | `/Ask` (≈92 KB incl. thumbnail) |
 | 6.69 s | Accept (human delay) |
 | 7.08 s → 8.9 s | `/Upload`, ≈185 Mbit/s |
+
+### Our implementation's throughput
+
+An earlier note recorded about 20 Mbit/s for an iPhone → our receiver transfer. That was a single 2.3 MB PNG, which is too small for TCP to ramp up, so it doesn't show a real gap. Measured since:
+
+| Test | Result |
+|---|---|
+| Our receiver, 100 MB over loopback TLS, including dvzip decode and extraction | ≈2.4 Gbit/s (CPU isn't the limit) |
+| Our sender → our receiver over `awdl0` on the same Mac, 50 MB | ≈440 Mbit/s |
+
+The receiver now decodes `x-dvzip` as the body arrives (one disk write) and asks for a 4 MB socket buffer. The sender streams the archive instead of building it in memory. A large iPhone → Mac measurement over the radio is still to do.

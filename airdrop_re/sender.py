@@ -7,7 +7,6 @@ advertising on AWDL (pass --no-wake to skip).
 """
 import gzip
 import http.client
-import io
 import os
 import plistlib
 import secrets
@@ -46,6 +45,7 @@ class AWDLConnection(http.client.HTTPSConnection):
     def connect(self):
         s = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         s.setsockopt(socket.SOL_SOCKET, SO_RECV_ANYIF, 1)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
         s.settimeout(self.timeout)
         s.connect((self._addr, self.port, 0, socket.if_nametoindex(AWDL)))
         self.sock = self._context.wrap_socket(s, server_hostname=None)
@@ -71,7 +71,7 @@ def post(conn, path, body=b"", headers=None, timeout=None):
         conn.timeout = timeout
     h = {"User-Agent": "AirDrop/1.0", "Accept": "*/*", "Content-Type": "application/octet-stream"}
     h.update(headers or {})
-    conn.request("POST", path, body, h)
+    conn.request("POST", path, body, h, encode_chunked=not isinstance(body, (bytes, bytearray)))
     r = conn.getresponse()
     data = r.read()
     return r.status, data
@@ -235,6 +235,57 @@ def add_args(ap, listing=False):
     ap.set_defaults(listing=listing)
 
 
+class Declined(Exception):
+    pass
+
+
+def ask_and_send(rx, ask, paths=(), fmt="dvzip", verbose=False, on_progress=None, ask_timeout=120):
+    """/Ask, then /Upload `paths` (streamed). Raises Declined or RuntimeError."""
+    conn = AWDLConnection(rx["addr"], rx["port"], rx["ctx"], timeout=ask_timeout)
+    try:
+        status, data = post(conn, "/Ask", plistlib.dumps(ask, fmt=plistlib.FMT_BINARY), timeout=ask_timeout)
+        if verbose:
+            say(f"/Ask -> HTTP {status}", "g" if status == 200 else "r")
+            if data:
+                try:
+                    for line in summarize(plistlib.loads(data)):
+                        say("    " + line, "dim")
+                except Exception:
+                    say(f"    {data[:200]!r}", "dim")
+        if status == 401:
+            raise Declined()
+        if status != 200:
+            raise RuntimeError(f"Refused (HTTP {status}).")
+        if not paths:
+            return 0, 0.0
+        if on_progress:
+            on_progress("uploading", 0)
+        archive = [("./" + os.path.basename(p), p) for p in paths]
+        total = sum(os.path.getsize(p) for p in paths)
+        sent = [0]
+
+        def counted(it):
+            for chunk in it:
+                sent[0] += len(chunk)
+                if on_progress:
+                    on_progress("uploading", sent[0])
+                yield chunk
+        if fmt == "dvzip":
+            body = dvzip.encode_iter(counted(dvzip.cpio_odc(archive)))
+            ctype = "application/x-dvzip"
+        else:
+            body = gzip.compress(b"".join(dvzip.cpio_odc(archive)))
+            ctype = "application/x-cpio"
+        t0 = time.time()
+        status, _ = post(conn, "/Upload", body, {"Content-Type": ctype, "TotalBytes": str(total)},
+                         timeout=300)
+        if status != 200:
+            raise RuntimeError(f"Upload failed (HTTP {status}).")
+        return total, time.time() - t0
+    finally:
+        conn.close()
+
+
 def run(args):
     links = [] if args.listing else [a for a in args.files if is_link(a)]
     if links and len(links) != len(args.files):
@@ -255,47 +306,19 @@ def run(args):
     files_meta = [file_meta(p) for p in paths]
     ask = build_ask(args, files_meta, thumbnail(paths[0]) if paths else None)
     if links:
-        # A link transfer is complete once /Ask is accepted.
+        # A link transfer is complete once /Ask is accepted; no /Upload follows.
         ask["Items"] = links
         ask["TransferType"] = {"links": {}}
     what = ", ".join(links or [f["FileName"] for f in files_meta])
 
-    conn = AWDLConnection(rx["addr"], rx["port"], rx["ctx"], timeout=120)
     say(f"Asking {rx['name']} to accept {what}. Tap Accept on the iPhone.", "y")
-    status, data = post(conn, "/Ask", plistlib.dumps(ask, fmt=plistlib.FMT_BINARY), timeout=120)
-    if args.verbose:
-        say(f"/Ask -> HTTP {status}", "g" if status == 200 else "r")
-    if data and args.verbose:
-        try:
-            for line in summarize(plistlib.loads(data)):
-                say("    " + line, "dim")
-        except Exception:
-            say(f"    {data[:200]!r}", "dim")
-    if status == 401:
+    try:
+        total, secs = ask_and_send(rx, ask, paths, args.format, args.verbose)
+    except Declined:
         sys.exit("Declined on the receiving device.")
-    if status != 200:
-        sys.exit(f"Refused (HTTP {status}).")
+    except RuntimeError as e:
+        sys.exit(str(e))
     if links:
         say("Link delivered.", "g")
-        conn.close()
-        return
-
-    body = io.BytesIO()
-    archive = [("./" + os.path.basename(p), p) for p in paths]
-    if args.format == "dvzip":
-        dvzip.encode_stream(dvzip.cpio_odc(archive), body)
-        ctype = "application/x-dvzip"
     else:
-        body.write(gzip.compress(b"".join(dvzip.cpio_odc(archive))))
-        ctype = "application/x-cpio"
-    payload = body.getvalue()
-    total = sum(os.path.getsize(p) for p in paths)
-    t0 = time.time()
-    status, data = post(conn, "/Upload", payload, {"Content-Type": ctype, "TotalBytes": str(total)}, timeout=300)
-    secs = time.time() - t0
-    if status == 200:
-        say(f"Sent {total:,} bytes in {secs:.1f}s.", "g")
-    else:
-        sys.exit(f"Upload failed (HTTP {status}).")
-    conn.close()
-
+        say(f"Sent {total:,} bytes in {secs:.1f}s ({total * 8 / max(secs, 1e-6) / 1e6:.0f} Mbit/s).", "g")

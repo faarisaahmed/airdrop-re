@@ -263,58 +263,66 @@ class AirDropHandler(BaseHTTPRequestHandler):
         extra = sorted(set(obj) - known)
         if extra:
             log(f"  unfamiliar /Ask keys: {', '.join(extra)}", "m")
-        if self.server.reject:
-            log("  -> rejecting (--reject)", "r")
+        info = {"sender": str(sender), "files": [str(f) for f in files], "links": links,
+                "bundle": obj.get("BundleID"), "icon": icon if isinstance(icon, bytes) else None,
+                "peer": self.client_address[0]}
+        if not self.server.decide(info):
+            log("  -> declined", "r")
             self.reply(401)  # what iOS returns when the user taps Decline
             return
-        self.reply(200, {
-            "ReceiverModelName": self.server.model,
-            "ReceiverComputerName": self.server.name,
-            **self.server.reply_extra,
-        })
-        log("accepted", "g")
-        # Links arrive complete in /Ask; no /Upload follows.
+        # Links arrive complete in /Ask; no /Upload follows. Record them before replying.
         if links:
             path = os.path.join(self.server.out_dir, "links.txt")
             with open(path, "a") as f:
                 f.writelines(link + "\n" for link in links)
             for link in links:
                 log(f"link: {link}  (added to {path})", "g")
+                self.server.on_link(link, info)
+        self.reply(200, {
+            "ReceiverModelName": self.server.model,
+            "ReceiverComputerName": self.server.name,
+            **self.server.reply_extra,
+        })
+        log("accepted", "g")
+        self.ask_info = info  # /Upload follows on this same keep-alive connection
 
     def upload(self):
         stem = self.stem("upload")
-        path = os.path.join(self.server.session_dir, stem + ".archive")
-        total = 0
-        t0 = datetime.datetime.now()
-        with open(path, "wb") as f:
-            for chunk in self.iter_body():
-                f.write(chunk)
-                total += len(chunk)
-        secs = max((datetime.datetime.now() - t0).total_seconds(), 1e-6)
-        if self.server.verbose:
-            log(f"    received {total:,} bytes in {secs:.2f}s ({total * 8 / secs / 1e6:.0f} Mbit/s)", "y")
         out = os.path.join(self.server.session_dir, stem + "-files")
         os.makedirs(out, exist_ok=True)
         ctype = self.headers.get("Content-Type", "")
-        archive = path
-        if ctype == "application/x-dvzip":
-            archive = path + ".cpio"
-            try:
-                blocks, raw, n = dvzip.decode_file(path, archive)
-                if self.server.verbose:
-                    log(f"    dvzip: {blocks} blocks ({raw} stored raw) -> {n:,} bytes of cpio", "dim")
-            except Exception as e:
-                log(f"    dvzip decode failed: {e!r}", "r")
+        # Decode x-dvzip as it arrives, so a big video is written to disk once.
+        dec = dvzip.StreamDecoder() if ctype == "application/x-dvzip" else None
+        archive = os.path.join(self.server.session_dir, stem + (".cpio" if dec else ".archive"))
+        total = 0
+        t0 = datetime.datetime.now()
+        try:
+            with open(archive, "wb") as f:
+                for chunk in self.iter_body():
+                    total += len(chunk)
+                    f.write(dec.feed(chunk) if dec else chunk)
+            if dec:
+                dec.close()
+        except Exception as e:
+            log(f"    upload failed after {total:,} bytes: {e!r}", "r")
+            self.reply(500)
+            return
+        secs = max((datetime.datetime.now() - t0).total_seconds(), 1e-6)
+        if self.server.verbose:
+            log(f"    received {total:,} bytes in {secs:.2f}s ({total * 8 / secs / 1e6:.0f} Mbit/s)", "y")
+            if dec:
+                log(f"    dvzip: {dec.blocks} blocks ({dec.raw} stored raw) -> {dec.total:,} bytes of cpio", "dim")
         r = subprocess.run(["tar", "-xf", archive, "-C", out], capture_output=True, text=True)
         if r.returncode == 0:
+            os.unlink(archive)
             for dp, _, fns in os.walk(out):
                 for fn in fns:
                     if fn.startswith("._"):
                         continue
-                    p = os.path.join(dp, fn)
                     dest = unique_path(os.path.join(self.server.out_dir, fn))
-                    shutil.copy2(p, dest)
-                    log(f"saved {dest} ({os.path.getsize(p):,} bytes)", "g")
+                    shutil.move(os.path.join(dp, fn), dest)
+                    log(f"saved {dest} ({os.path.getsize(dest):,} bytes)", "g")
+                    self.server.on_file(dest, getattr(self, "ask_info", None))
         else:
             log(f"    extract failed: {r.stderr.strip()}", "r")
         self.reply(200)
@@ -323,6 +331,18 @@ class AirDropHandler(BaseHTTPRequestHandler):
 class AirDropServer(ThreadingHTTPServer):
     address_family = socket.AF_INET6
     daemon_threads = True
+    reply_extra = {}
+    reject = False
+
+    # Hooks; the bridge replaces these.
+    def decide(self, info):
+        return not self.reject
+
+    def on_file(self, path, sender):
+        pass
+
+    def on_link(self, link, sender):
+        pass
 
     def finish_request(self, request, client_address):
         # Handshake per connection (in the worker thread) so failures get logged
@@ -343,6 +363,8 @@ class AirDropServer(ThreadingHTTPServer):
         # kernel answers every incoming SYN with RST (seen in discovery2.pcap).
         SO_RECV_ANYIF = 0x1104
         self.socket.setsockopt(socket.SOL_SOCKET, SO_RECV_ANYIF, 1)
+        # Accepted sockets inherit this; a bigger window helps on AWDL's high-latency hops.
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
         super().server_bind()
 
     def handle_error(self, request, client_address):
@@ -364,56 +386,72 @@ def add_args(ap):
     ap.add_argument("--no-bonjour", action="store_true", help="skip mDNS (for local testing)")
 
 
+class Receiver:
+    """A running receiver: TLS server plus its Bonjour advertisement on awdl0."""
+
+    def __init__(self, args, server_cls=None):
+        os.makedirs(args.out, exist_ok=True)
+        cert, key = ensure_cert(CERT_DIR, args.cert)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(cert, key)
+        self.session_dir = os.path.join(STATE, "sessions", datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
+        os.makedirs(self.session_dir, exist_ok=True)
+        ctx.keylog_filename = os.path.join(self.session_dir, "tls-keys.log")  # lets tshark decrypt our captures
+
+        srv = self.srv = (server_cls or AirDropServer)(("::", args.port), AirDropHandler)
+        srv.ctx = ctx
+        srv.name, srv.model, srv.reject = args.name, args.model, args.reject
+        srv.session_dir, srv.counter = self.session_dir, 0
+        srv.verbose, srv.out_dir = args.verbose, args.out
+        from .sender import parse_extra
+        srv.reply_extra = parse_extra(args.reply_extra)
+
+        self.reg = self.host_rec = None
+        if not args.no_bonjour:
+            import uuid
+            hostname = f"{uuid.uuid4()}.local."
+
+            def host_status(err, name, addr):
+                if not args.verbose and not err:
+                    return
+                log(f"Bonjour: host {name} -> {addr} on awdl0" + (f" (error {err})" if err else ""),
+                    "r" if err else "g")
+            self.host_rec = HostRecord(hostname, on_status=host_status)
+
+            def status(err, name, domain):
+                if err == 0 and args.verbose:
+                    log(f"Bonjour: registered {name}._airdrop._tcp.{domain} on awdl0", "g")
+                elif err:
+                    log(f"Bonjour: registration error {err}", "r")
+            self.reg = Registration(secrets.token_hex(6), "_airdrop._tcp", args.port, {"flags": args.flags},
+                                    on_status=status, host=hostname)
+
+    def serve_forever(self):
+        self.srv.serve_forever()
+
+    def start(self):
+        self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
+        self.thread.start()
+        return self
+
+    def close(self):
+        if self.reg:
+            self.reg.close()
+            self.host_rec.close()
+        if getattr(self, "thread", None):
+            self.srv.shutdown()
+        self.srv.server_close()
+
+
 def run(args):
-    os.makedirs(args.out, exist_ok=True)
-    cert, key = ensure_cert(CERT_DIR, args.cert)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(cert, key)
-
-    session_dir = os.path.join(STATE, "sessions", datetime.datetime.now().strftime("%Y%m%d-%H%M%S"))
-    os.makedirs(session_dir, exist_ok=True)
-
-    srv = AirDropServer(("::", args.port), AirDropHandler)
-    ctx.keylog_filename = os.path.join(session_dir, "tls-keys.log")  # lets tshark decrypt our captures
-    srv.ctx = ctx
-    srv.name, srv.model, srv.reject = args.name, args.model, args.reject
-    srv.session_dir, srv.counter = session_dir, 0
-    srv.verbose, srv.out_dir = args.verbose, args.out
-    from .sender import parse_extra
-    srv.reply_extra = parse_extra(args.reply_extra)
-
-    reg = None
-    if not args.no_bonjour:
-        instance = secrets.token_hex(6)
-        import uuid
-        hostname = f"{uuid.uuid4()}.local."
-
-        def host_status(err, name, addr):
-            if not args.verbose and not err:
-                return
-            log(f"Bonjour: host {name} -> {addr} on awdl0" + (f" (error {err})" if err else ""),
-                "r" if err else "g")
-        host_rec = HostRecord(hostname, on_status=host_status)
-
-        def status(err, name, domain):
-            if err == 0 and args.verbose:
-                log(f"Bonjour: registered {name}._airdrop._tcp.{domain} on awdl0", "g")
-            elif err:
-                log(f"Bonjour: registration error {err}", "r")
-        reg = Registration(instance, "_airdrop._tcp", args.port, {"flags": args.flags}, on_status=status,
-                           host=hostname)
-
+    rx = Receiver(args)
     log(f"Receiving as '{args.name}'. Files go to {args.out}  (Ctrl-C to stop)", "b")
     log("On your iPhone: AirDrop -> 'Everyone for 10 Minutes', then share and pick this name.", "dim")
     if args.verbose:
-        log(f"raw session log: {session_dir}", "dim")
+        log(f"raw session log: {rx.session_dir}", "dim")
     try:
-        srv.serve_forever()
+        rx.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
-        if reg:
-            reg.close()
-            host_rec.close()
-        srv.server_close()
-
+        rx.close()

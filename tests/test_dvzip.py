@@ -38,3 +38,13 @@ def test_raw_flag_parsing():
         out = os.path.join(d, "o")
         assert dvzip.decode_file(p, out) == (1, 1, 3)
         assert open(out, "rb").read() == b"abc"
+
+
+def test_stream_decoder_matches_file_decoder_with_odd_chunks():
+    data = os.urandom(300_000) + b"abc" * 100_000
+    body = b"".join(dvzip.encode_iter([data]))
+    dec = dvzip.StreamDecoder()
+    out = b"".join(dec.feed(body[i:i + 777]) for i in range(0, len(body), 777))
+    dec.close()
+    assert out == data
+    assert dec.blocks == len(range(0, len(data), dvzip.BLOCK))

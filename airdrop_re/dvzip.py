@@ -56,24 +56,57 @@ def decode_file(src_path, dst_path):
 BLOCK = 128 * 1024
 
 
-def encode_stream(data_iter, out):
-    """Write x-dvzip blocks for a stream of bytes. Stores raw when zlib doesn't help."""
+def encode_iter(data_iter):
+    """Yield x-dvzip blocks for a stream of bytes. Stores raw when zlib doesn't help."""
     buf = bytearray()
 
-    def flush(chunk):
-        z = zlib.compress(chunk)
-        if len(z) < len(chunk):
-            out.write(struct.pack(">I", len(z)) + z)
-        else:
-            out.write(struct.pack(">I", len(chunk) | RAW_FLAG) + chunk)
+    def block(chunk):
+        z = zlib.compress(chunk, 1)
+        if len(z) < len(chunk) * 0.95:
+            return struct.pack(">I", len(z)) + z
+        return struct.pack(">I", len(chunk) | RAW_FLAG) + chunk
 
     for data in data_iter:
         buf += data
         while len(buf) >= BLOCK:
-            flush(bytes(buf[:BLOCK]))
+            yield block(bytes(buf[:BLOCK]))
             del buf[:BLOCK]
     if buf:
-        flush(bytes(buf))
+        yield block(bytes(buf))
+
+
+def encode_stream(data_iter, out):
+    for b in encode_iter(data_iter):
+        out.write(b)
+
+
+class StreamDecoder:
+    """Incremental decoder: feed() it network chunks as they arrive, get cpio bytes back."""
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.blocks = self.raw = self.total = 0
+
+    def feed(self, data):
+        self.buf += data
+        out = []
+        while len(self.buf) >= 4:
+            (h,) = struct.unpack_from(">I", self.buf)
+            n = h & ~RAW_FLAG
+            if len(self.buf) < 4 + n:
+                break
+            payload = bytes(self.buf[4:4 + n])
+            del self.buf[:4 + n]
+            chunk = payload if h & RAW_FLAG else zlib.decompress(payload)
+            self.blocks += 1
+            self.raw += bool(h & RAW_FLAG)
+            self.total += len(chunk)
+            out.append(chunk)
+        return b"".join(out)
+
+    def close(self):
+        if self.buf:
+            raise ValueError(f"truncated dvzip body ({len(self.buf)} bytes left over)")
 
 
 def cpio_odc(files):

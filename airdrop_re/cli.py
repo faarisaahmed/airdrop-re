@@ -1,4 +1,4 @@
-"""`airdrop` command line: receive, send, list, probe, services, sniff."""
+"""`airdrop` command line: receive, send, list, bridge, probe, services, capture, sniff."""
 import argparse
 import platform
 import socket
@@ -35,7 +35,7 @@ def main(argv=None):
     ap.add_argument("--version", action="version", version=f"airdrop-re {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    from . import capture, probe, receiver, sender, sniff
+    from . import bridge, capture, probe, receiver, sender, sniff
     p = sub.add_parser("receive", help="show up in nearby share sheets and save incoming files")
     receiver.add_args(p)
     p.set_defaults(func=receiver.run, needs_awdl=True)
@@ -47,6 +47,10 @@ def main(argv=None):
     p = sub.add_parser("list", help="list nearby devices that can receive")
     sender.add_args(p, listing=True)
     p.set_defaults(func=sender.run, needs_awdl=True)
+
+    p = sub.add_parser("bridge", help="web page that lets any device on your network AirDrop through this Mac")
+    bridge.add_args(p)
+    p.set_defaults(func=bridge.run, needs_awdl=True)
 
     p = sub.add_parser("probe", help="research: find which /Ask TransferType cases your own device accepts")
     probe.add_args(p)

@@ -20,6 +20,20 @@ $ airdrop send --to iPhone https://example.com
 Link delivered.
 ```
 
+### AirDrop for any device: `airdrop bridge`
+
+```
+$ airdrop bridge
+AirDrop bridge running. iPhones see it as 'AirDrop Bridge'.
+Open on any device on this Wi-Fi:  http://192.168.1.20:8080/#k=…
+```
+
+Open that link on an Android phone, a Windows PC or anything with a browser:
+- **Send:** pick a nearby iPhone, iPad or Mac, choose files or paste a link, and tap Send. The usual AirDrop prompt appears on the Apple device.
+- **Receive:** on the iPhone, share something and pick **AirDrop Bridge**. The request shows up on the web page with **Accept** and **Decline**, and accepted files can be downloaded from the page.
+
+The Mac does the AirDrop part with this project's own code; the browser only talks to the Mac. The link includes a random key, but anyone on your network who has it can use the bridge, so stop it with Ctrl-C when you're done.
+
 > **Status:** early research project. Tested with an M1 Mac on macOS 13.5, a Mac mini on macOS 26 and an iPhone 11 Pro Max on iOS 18.4, in AirDrop's *Everyone for 10 Minutes* mode. *Contacts Only* mode needs Apple-signed identity certificates and isn't supported.
 
 ## Setup
@@ -42,6 +56,7 @@ On the iPhone, open **Control Center → AirDrop → Everyone for 10 Minutes**. 
 |---|---|
 | `airdrop receive` | Shows up as a separate device in nearby share sheets and saves incoming files to `~/Downloads/AirDrop-RE` |
 | `airdrop list` | Lists nearby devices that can receive |
+| `airdrop bridge` | Serves a web page that lets any device on your network send to and receive from nearby Apple devices |
 | `airdrop send --to <name> <files or links…>` | Sends files, or web links, to the first nearby device whose name contains `<name>` |
 | `airdrop sniff` | Decodes nearby Apple Bluetooth LE (Continuity) advertisements live |
 
@@ -92,7 +107,8 @@ On a Mac, macOS runs layers 1 and 2 for us. This project implements layers 3 and
 - [ ] NameDrop: find what triggers it (needs a raw BLE capture)
 - [ ] macOS 26's "application service pairing" layer for AirDrop (see [PROTOCOL.md §7](docs/PROTOCOL.md))
 - [ ] Decode the TXT `flags` capability bitfield
-- [ ] Throughput: our receiver gets ~20 Mbit/s vs ~185 Mbit/s between Apple devices
+- [x] Web bridge: AirDrop from any browser on the network
+- [ ] Throughput: measure a large iPhone → bridge transfer (see [PROTOCOL.md §9](docs/PROTOCOL.md))
 - [ ] Linux, starting with a Raspberry Pi: our own AWDL link layer and BLE beacon
 - [ ] Windows
 
