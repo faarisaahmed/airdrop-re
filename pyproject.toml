@@ -4,17 +4,30 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airdrop-re"
-version = "0.4.0"
+version = "0.5.0"
 description = "An independent, open implementation of the AirDrop protocol for macOS and Linux."
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
-dependencies = []
+keywords = ["airdrop", "awdl", "apple", "continuity", "reverse-engineering", "file-transfer"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Topic :: Communications :: File Sharing",
+  "Topic :: System :: Networking",
+]
+dependencies = ["segno>=1.5"]
 
 [project.optional-dependencies]
 sniff = ["bleak>=0.21"]
 linux = ["zeroconf>=0.132", "Pillow>=10"]
 test = ["pytest>=7"]
+
+[project.urls]
+Homepage = "https://github.com/faarisaahmed/airdrop-re"
+Protocol = "https://github.com/faarisaahmed/airdrop-re/blob/main/docs/PROTOCOL.md"
 
 [project.scripts]
 airdrop = "airdrop_re.cli:main"

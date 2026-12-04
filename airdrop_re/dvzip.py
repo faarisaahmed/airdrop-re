@@ -110,7 +110,11 @@ class StreamDecoder:
 
 
 def cpio_odc(files):
-    """Yield an odc cpio archive for [(archive_name, local_path)], like iOS builds it."""
+    """Yield an odc cpio archive for [(archive_name, local_path)], like iOS builds it.
+
+    A local_path that is a directory is added with everything under it.
+    Symlinks are skipped.
+    """
     import os
     import time
 
@@ -121,15 +125,38 @@ def cpio_odc(files):
              b"%06o" % len(nb) + b"%011o" % size)
         return h + nb
 
-    now = time.time()
-    yield header(".", 0o040755, 0, now, 1, nlink=2)
-    for i, (name, path) in enumerate(files, start=2):
-        st = os.stat(path)
-        yield header(name, 0o100644, st.st_size, st.st_mtime, i)
+    ino = [1]
+
+    def one_file(name, path, st):
+        ino[0] += 1
+        yield header(name, 0o100644, st.st_size, st.st_mtime, ino[0])
         with open(path, "rb") as f:
             while True:
                 chunk = f.read(1 << 20)
                 if not chunk:
                     break
                 yield chunk
+
+    def one_dir(name, path):
+        ino[0] += 1
+        yield header(name, 0o040755, 0, os.stat(path).st_mtime, ino[0], nlink=2)
+        for root, dirs, fnames in os.walk(path):
+            dirs[:] = sorted(d for d in dirs if not os.path.islink(os.path.join(root, d)))
+            rel = os.path.relpath(root, path)
+            prefix = name if rel == "." else name + "/" + rel.replace(os.sep, "/")
+            if rel != ".":
+                ino[0] += 1
+                yield header(prefix, 0o040755, 0, os.stat(root).st_mtime, ino[0], nlink=2)
+            for fn in sorted(fnames):
+                p = os.path.join(root, fn)
+                if os.path.islink(p) or not os.path.isfile(p):
+                    continue
+                yield from one_file(prefix + "/" + fn, p, os.stat(p))
+
+    yield header(".", 0o040755, 0, time.time(), 1, nlink=2)
+    for name, path in files:
+        if os.path.isdir(path):
+            yield from one_dir(name, path)
+        else:
+            yield from one_file(name, path, os.stat(path))
     yield header("TRAILER!!!", 0, 0, 0, 0)

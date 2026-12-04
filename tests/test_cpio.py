@@ -66,3 +66,20 @@ def test_refuses_symlinks_and_truncation(tmp_path):
         extract(tmp_path, entry("./link", 0o120777, b"/etc/passwd") + TRAILER)
     with pytest.raises(cpio.CpioError):
         extract(tmp_path, entry("./f", 0o100644, b"abc"))
+
+
+def test_folder_roundtrip_skips_symlinks(tmp_path):
+    src = tmp_path / "Trip"
+    (src / "day1").mkdir(parents=True)
+    (src / "day1" / "a.jpg").write_bytes(b"A" * 1000)
+    (src / "notes.txt").write_bytes(b"hello")
+    (src / "empty").mkdir()
+    (src / "link").symlink_to("/etc/hosts")
+    archive = b"".join(dvzip.cpio_odc([("./Trip", str(src))]))
+    out = tmp_path / "out"
+    out.mkdir()
+    x = extract(out, archive)
+    assert sorted(x.files) == ["Trip/day1/a.jpg", "Trip/notes.txt"]
+    assert (out / "Trip" / "day1" / "a.jpg").read_bytes() == b"A" * 1000
+    assert (out / "Trip" / "empty").is_dir()
+    assert not (out / "Trip" / "link").exists()

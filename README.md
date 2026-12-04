@@ -28,9 +28,9 @@ AirDrop bridge running. iPhones see it as 'AirDrop Bridge'.
 Open on any device on this Wi-Fi:  http://192.168.1.20:8080/#k=…
 ```
 
-Open that link on an Android phone, a Windows PC or anything with a browser:
-- **Send:** pick a nearby iPhone, iPad or Mac, choose files or paste a link, and tap Send. The usual AirDrop prompt appears on the Apple device.
-- **Receive:** on the iPhone, share something and pick **AirDrop Bridge**. The request shows up on the web page with **Accept** and **Decline**, and accepted files can be downloaded from the page.
+Open that link on an Android phone, a Windows PC or anything with a browser, or scan the QR code it prints:
+- **Send:** pick a nearby iPhone, iPad or Mac, choose files, a folder or a link, and tap Send. The usual AirDrop prompt appears on the Apple device.
+- **Receive:** on the iPhone, share something and pick **AirDrop Bridge**. The request shows up on the web page with **Accept** and **Decline**, and accepted files can be downloaded from the page, one by one or all together as a zip.
 
 The Mac does the AirDrop part with this project's own code; the browser only talks to the Mac. The link includes a random key, but anyone on your network who has it can use the bridge, so stop it with Ctrl-C when you're done.
 
@@ -40,13 +40,22 @@ The Mac does the AirDrop part with this project's own code; the browser only tal
 
 Requirements: a Mac with Wi-Fi turned on and Python 3.9 or newer. For Linux, see [docs/LINUX.md](docs/LINUX.md).
 
+The quickest way is [pipx](https://pipx.pypa.io):
+
+```
+pipx install "git+https://github.com/faarisaahmed/airdrop-re.git"
+airdrop doctor
+```
+
+Or from a clone:
+
 ```
 git clone https://github.com/faarisaahmed/airdrop-re.git
 cd airdrop-re
 ./setup.sh
 ```
 
-This creates a virtualenv and links an `airdrop` command into `~/.local/bin`. Run `airdrop doctor` to check that everything is in place.
+`setup.sh` creates a virtualenv and links an `airdrop` command into `~/.local/bin`. Run `airdrop doctor` to check that everything is in place.
 
 ## Usage
 
@@ -57,7 +66,7 @@ On the iPhone, open **Control Center → AirDrop → Everyone for 10 Minutes**. 
 | `airdrop receive` | Shows up as a separate device in nearby share sheets and saves incoming files to `~/Downloads/AirDrop-RE` |
 | `airdrop list` | Lists nearby devices that can receive |
 | `airdrop bridge` | Serves a web page that lets any device on your network send to and receive from nearby Apple devices |
-| `airdrop send --to <name> <files or links…>` | Sends files, or web links, to the first nearby device whose name contains `<name>` |
+| `airdrop send --to <name> <files, folders or links…>` | Sends files, folders, or web links, to the first nearby device whose name contains `<name>` |
 | `airdrop sniff` | Decodes nearby Apple Bluetooth LE (Continuity) advertisements live |
 | `airdrop doctor` | Checks the interface, mDNS, Bluetooth and tools, and says what to fix |
 

@@ -67,6 +67,9 @@ a { color: var(--accent); overflow-wrap: anywhere; }
 .row > a { flex: none; white-space: nowrap; font-weight: 600; }
 .row > div { min-width: 0; }
 .err { color: var(--bad); font-size: 14px; margin-top: 8px; }
+.pickrow { text-align: right; font-size: 13px; margin-top: 6px; }
+section .row h2 { margin: 0 0 12px; }
+#all { font-size: 13px; font-weight: 600; margin-bottom: 12px; }
 footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 24px; }
 </style>
 </head>
@@ -89,7 +92,9 @@ footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 2
     <h2>Send to a nearby Apple device</h2>
     <div id="devices" class="devices"></div>
     <div id="drop" class="drop" tabindex="0">Tap to choose files, or drop them here</div>
+    <div class="pickrow"><a href="#" id="pick-folder">Choose a folder instead</a></div>
     <input id="file" type="file" multiple hidden>
+    <input id="folder" type="file" webkitdirectory hidden>
     <ul id="picked" class="picked"></ul>
     <input id="link" type="url" placeholder="…or paste a link (https://…)" autocomplete="off">
     <div id="send-err" class="err" hidden></div>
@@ -102,7 +107,7 @@ footer { color: var(--muted); font-size: 12px; text-align: center; margin-top: 2
   </section>
 
   <section>
-    <h2>Received</h2>
+    <div class="row"><h2>Received</h2><a id="all" href="#" hidden>Download all (.zip)</a></div>
     <div id="received"><div class="empty">Nothing yet. On an iPhone, share something and pick <b id="rx-name">this bridge</b>.</div></div>
   </section>
 
@@ -195,6 +200,9 @@ function render() {
       j.status === "uploading" ? el("div", { class: "bar" }, el("div", { style: "width:" + pct + "%" })) : null));
   }
 
+  const files = state.received.filter((r) => r.kind === "file");
+  $("all").hidden = files.length < 2;
+  $("all").href = "/files/all.zip?k=" + encodeURIComponent(KEY);
   const rc = $("received");
   if (state.received.length) {
     rc.replaceChildren();
@@ -203,7 +211,7 @@ function render() {
       if (r.kind === "file") {
         rc.append(el("div", { class: "item row" },
           el("div", {}, el("div", { class: "what", text: r.name }), el("div", { class: "meta", text: size(r.size) + " · " + from })),
-          el("a", { href: "/files/" + r.id + "?k=" + encodeURIComponent(KEY), download: r.name, text: "Download" })));
+          el("a", { href: "/files/" + r.id + "?k=" + encodeURIComponent(KEY), download: r.name.split("/").pop(), text: "Download" })));
       } else {
         const safe = /^https?:\/\//i.test(r.url);
         rc.append(el("div", { class: "item" },
@@ -214,7 +222,7 @@ function render() {
   }
 
   const pk = $("picked"); pk.replaceChildren();
-  picked.forEach((f, i) => pk.append(el("li", {}, el("span", { text: f.name }),
+  picked.forEach((f, i) => pk.append(el("li", {}, el("span", { text: f.rel }),
     el("span", { class: "meta" }, size(f.size) + " ", el("a", { href: "#", text: "remove",
       onclick: (e) => { e.preventDefault(); picked.splice(i, 1); render(); } })))));
   $("send").disabled = sending || !selected || (!picked.length && !$("link").value.trim());
@@ -241,16 +249,16 @@ async function poll() {
   }
 }
 
-function stage(file, onProgress) {
+function stage(file, batch, onProgress) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
-    x.open("POST", "/api/stage");
+    x.open("POST", "/api/stage" + (batch ? "?batch=" + encodeURIComponent(batch) : ""));
     x.setRequestHeader("X-Key", KEY);
-    x.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    x.setRequestHeader("X-Filename", encodeURIComponent(file.rel || file.name));
     x.upload.onprogress = (e) => onProgress(e.loaded);
     x.onload = () => {
       let b = {}; try { b = JSON.parse(x.responseText); } catch (e) {}
-      x.status === 200 ? resolve(b.id) : reject(new Error(b.error || "upload failed"));
+      x.status === 200 ? resolve(b.batch) : reject(new Error(b.error || "upload failed"));
     };
     x.onerror = () => reject(new Error("upload to the bridge failed"));
     x.send(file);
@@ -263,17 +271,17 @@ async function send() {
   if (link && !/^https?:\/\//i.test(link)) { err.textContent = "Links must start with http:// or https://"; err.hidden = false; return; }
   sending = true; render();
   try {
-    const ids = [];
+    let batch = "";
     const total = picked.reduce((a, f) => a + f.size, 0); let done = 0;
     for (const f of picked) {
-      ids.push(await stage(f, (n) => { $("send").textContent = "Uploading " + Math.round(100 * (done + n) / Math.max(total, 1)) + "%"; }));
+      batch = await stage(f, batch, (n) => { $("send").textContent = "Uploading " + Math.round(100 * (done + n) / Math.max(total, 1)) + "%"; });
       done += f.size;
     }
     await api("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ to: selected, files: ids, links: link && !ids.length ? [link] : [] }) });
-    if (link && ids.length) {
+      body: JSON.stringify({ to: selected, batch, links: link && !batch ? [link] : [] }) });
+    if (link && batch) {
       await api("/api/send", { method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ to: selected, files: [], links: [link] }) });
+        body: JSON.stringify({ to: selected, links: [link] }) });
     }
     picked = []; $("link").value = "";
   } catch (e) {
@@ -288,10 +296,15 @@ function answer(id, accept) {
     .catch((e) => alert(e.message));
 }
 
-function addFiles(list) { picked.push(...list); render(); }
+function addFiles(list) {
+  for (const f of list) { f.rel = f.webkitRelativePath || f.name; picked.push(f); }
+  render();
+}
 $("drop").onclick = () => $("file").click();
 $("drop").onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") $("file").click(); };
 $("file").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+$("folder").onchange = (e) => { addFiles(e.target.files); e.target.value = ""; };
+$("pick-folder").onclick = (e) => { e.preventDefault(); $("folder").click(); };
 $("drop").ondragover = (e) => { e.preventDefault(); $("drop").classList.add("over"); };
 $("drop").ondragleave = () => $("drop").classList.remove("over");
 $("drop").ondrop = (e) => { e.preventDefault(); $("drop").classList.remove("over"); addFiles(e.dataTransfer.files); };

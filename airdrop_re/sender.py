@@ -109,13 +109,22 @@ def is_link(arg):
 
 
 def file_meta(p):
+    is_dir = os.path.isdir(p)
     return {
         "FileName": os.path.basename(p),
-        "FileType": UTIS.get(os.path.splitext(p)[1].lower(), "public.data"),
+        "FileType": "public.folder" if is_dir else UTIS.get(os.path.splitext(p)[1].lower(), "public.data"),
         "FileBomPath": "./" + os.path.basename(p),
-        "FileIsDirectory": False,
+        "FileIsDirectory": is_dir,
         "ConvertMediaFormats": False,
     }
+
+
+def tree_size(p):
+    """Bytes in a file, or in every regular file under a folder."""
+    if not os.path.isdir(p):
+        return os.path.getsize(p)
+    return sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(p) for f in fs
+               if os.path.isfile(os.path.join(r, f)) and not os.path.islink(os.path.join(r, f)))
 
 
 def thumbnail(path):
@@ -207,7 +216,7 @@ def build_ask(args, files_meta, icon=None):
 
 def add_args(ap, listing=False):
     if not listing:
-        ap.add_argument("files", nargs="+", help="files, or http(s) links")
+        ap.add_argument("files", nargs="+", help="files, folders, or http(s) links")
         ap.add_argument("--to", required=True, help="part of the receiver's name, e.g. iPhone")
     ap.add_argument("--name", default=socket.gethostname().split(".")[0] + " (AirDrop-RE)", help="sender name shown on the iPhone")
     ap.add_argument("--format", choices=["dvzip", "cpio"], default="dvzip")
@@ -250,7 +259,7 @@ def ask_and_send(rx, ask, paths=(), fmt="dvzip", verbose=False, on_progress=None
         if on_progress:
             on_progress("uploading", 0)
         archive = [("./" + os.path.basename(p), p) for p in paths]
-        total = sum(os.path.getsize(p) for p in paths)
+        total = sum(tree_size(p) for p in paths)
         sent = [0]
 
         def counted(it):
@@ -279,8 +288,8 @@ def run(args):
     links = [] if args.listing else [a for a in args.files if is_link(a)]
     if links and len(links) != len(args.files):
         sys.exit("send links and files separately")
-    if not args.listing and not links and not all(os.path.isfile(p) for p in args.files):
-        sys.exit("every argument must be an existing file or an http(s) link")
+    if not args.listing and not links and not all(os.path.isfile(p) or os.path.isdir(p) for p in args.files):
+        sys.exit("every argument must be an existing file, a folder, or an http(s) link")
 
     if not args.no_wake:
         wake()
@@ -291,9 +300,9 @@ def run(args):
         return
     rx = pick(named, args.to)
 
-    paths = [] if links else [os.path.abspath(p) for p in args.files]
+    paths = [] if links else [os.path.abspath(p).rstrip(os.sep) for p in args.files]
     files_meta = [file_meta(p) for p in paths]
-    ask = build_ask(args, files_meta, thumbnail(paths[0]) if paths else None)
+    ask = build_ask(args, files_meta, thumbnail(paths[0]) if paths and os.path.isfile(paths[0]) else None)
     if links:
         # A link transfer is complete once /Ask is accepted; no /Upload follows.
         ask["Items"] = links

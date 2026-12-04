@@ -26,7 +26,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import sender, system
+from . import cpio, sender, system
 from .bridge_page import PAGE
 from .receiver import DEFAULT_OUT, AirDropServer, Receiver, log
 
@@ -57,6 +57,19 @@ def lan_addresses():
     return out
 
 
+def print_qr(url):
+    """Show the link as a QR code in the terminal, for phones to scan."""
+    try:
+        import segno
+    except ImportError:
+        log("(pip install segno to show a QR code here)", "dim")
+        return
+    import io
+    buf = io.StringIO()
+    segno.make(url, error="m").terminal(out=buf, compact=True, border=2)
+    print(buf.getvalue(), flush=True)
+
+
 class Bridge:
     def __init__(self, args):
         self.args = args
@@ -72,7 +85,7 @@ class Bridge:
         self.files = {}        # id -> path, for downloads
         self.thumbs = {}       # id -> jpeg bytes
         self.stage_dir = tempfile.mkdtemp(prefix="airdrop-bridge-")
-        self.staged = {}       # id -> path
+        self.batches = {}      # id -> folder of uploaded files waiting to be sent
         self.scan_lock = threading.Lock()
 
     # ---- state ---------------------------------------------------------
@@ -122,17 +135,20 @@ class Bridge:
             self.scan_lock.release()
 
     # ---- outgoing ------------------------------------------------------
-    def send(self, device_id, staged_ids, links):
+    def send(self, device_id, batch, links):
         with self.lock:
             rx = self.devices.get(device_id)
-            paths = [self.staged[s] for s in staged_ids if s in self.staged]
-        if rx is None:
-            raise ValueError("unknown device; scan again")
+            if rx is None:
+                raise ValueError("unknown device; scan again")
+            folder = self.batches.pop(batch, None) if batch else None
+        # Top-level items of the batch: files, or folders the page uploaded whole.
+        paths = [os.path.join(folder, n) for n in sorted(os.listdir(folder))] if folder else []
         if not paths and not links:
             raise ValueError("nothing to send")
         job = {"id": secrets.token_hex(4), "to": rx["name"], "status": "asking",
-               "what": ", ".join(links or [os.path.basename(p) for p in paths]),
-               "sent": 0, "total": sum(os.path.getsize(p) for p in paths), "t": time.time()}
+               "what": ", ".join(links or [os.path.basename(p) + ("/" if os.path.isdir(p) else "")
+                                           for p in paths]),
+               "sent": 0, "total": sum(sender.tree_size(p) for p in paths), "t": time.time()}
         with self.lock:
             self.jobs.append(job)
             self.bump()
@@ -147,7 +163,7 @@ class Bridge:
 
         meta = [sender.file_meta(p) for p in paths]
         ns = argparse.Namespace(name=self.args.name, bundle_id=None, transfer_type=None, ask_extra=None)
-        ask = sender.build_ask(ns, meta, sender.thumbnail(paths[0]) if paths else None)
+        ask = sender.build_ask(ns, meta, sender.thumbnail(paths[0]) if paths and os.path.isfile(paths[0]) else None)
         if links:
             ask["Items"] = list(links)
             ask["TransferType"] = {"links": {}}
@@ -184,12 +200,8 @@ class Bridge:
             except Exception as e:
                 update(status="failed", detail=str(e) or type(e).__name__)
                 break
-        for p in paths:
-            with self.lock:
-                for k, v in list(self.staged.items()):
-                    if v == p:
-                        del self.staged[k]
-            shutil.rmtree(os.path.dirname(p), ignore_errors=True)
+        if paths:
+            shutil.rmtree(os.path.dirname(paths[0]), ignore_errors=True)
 
     # ---- incoming (called from the AirDrop receiver threads) -----------
     def decide(self, info):
@@ -224,7 +236,9 @@ class Bridge:
         fid = secrets.token_hex(6)
         with self.lock:
             self.files[fid] = path
-            self.received.append({"id": fid, "kind": "file", "name": os.path.basename(path),
+            rel = os.path.relpath(path, self.args.out)
+            self.received.append({"id": fid, "kind": "file",
+                                  "name": os.path.basename(path) if rel.startswith("..") else rel,
                                   "size": os.path.getsize(path), "t": time.time(),
                                   "from": (sender_info or {}).get("sender")})
             self.bump()
@@ -235,12 +249,27 @@ class Bridge:
                                   "t": time.time(), "from": (sender_info or {}).get("sender")})
             self.bump()
 
-    def stage(self, name, rfile, length):
-        name = os.path.basename(name.replace("\\", "/")).strip() or "file"
-        sid = secrets.token_hex(6)
-        d = os.path.join(self.stage_dir, sid)
-        os.makedirs(d)
-        path = os.path.join(d, name)
+    def stage(self, batch, name, rfile, length):
+        """Store one uploaded file in a batch, keeping its folder path. Returns the batch id."""
+        try:
+            rel = cpio.safe_relpath(name)
+        except cpio.CpioError as e:
+            raise ValueError(str(e))
+        if not rel:
+            raise ValueError("missing file name")
+        if shutil.disk_usage(self.stage_dir).free < length + (512 << 20):
+            raise ValueError("not enough free disk space on the bridge")
+        with self.lock:
+            if batch:
+                if batch not in self.batches:
+                    raise ValueError("unknown batch")
+            else:
+                batch = secrets.token_hex(6)
+                self.batches[batch] = os.path.join(self.stage_dir, batch)
+                os.makedirs(self.batches[batch])
+            root = self.batches[batch]
+        path = os.path.join(root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         remaining = length
         with open(path, "wb") as f:
             while remaining:
@@ -249,9 +278,26 @@ class Bridge:
                     raise ConnectionError("upload interrupted")
                 f.write(chunk)
                 remaining -= len(chunk)
+        return batch
+
+    def zip_all(self, out):
+        """Stream every received file as one zip (stored, not recompressed)."""
+        import zipfile
         with self.lock:
-            self.staged[sid] = path
-        return sid
+            items = [(r["name"], self.files.get(r["id"])) for r in self.received if r["kind"] == "file"]
+        used = set()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+            for name, path in items:
+                if not path or not os.path.isfile(path):
+                    continue
+                arc, i = name, 1
+                while arc in used:
+                    base, ext = os.path.splitext(name)
+                    arc, i = f"{base} ({i}){ext}", i + 1
+                used.add(arc)
+                info = zipfile.ZipInfo.from_file(path, arc)
+                with open(path, "rb") as src, z.open(info, "w", force_zip64=True) as dst:
+                    shutil.copyfileobj(src, dst, 1 << 20)
 
 
 class BridgeAirDropServer(AirDropServer):
@@ -325,6 +371,14 @@ class WebHandler(BaseHTTPRequestHandler):
                 if self.bridge.version == since:
                     self.bridge.changed.wait(25)  # long-poll
             self.send(200, self.bridge.snapshot())
+        elif url.path == "/files/all.zip":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", 'attachment; filename="AirDrop Bridge.zip"')
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+            self.bridge.zip_all(_Unseekable(self.wfile))
         elif url.path.startswith("/files/"):
             fid = url.path.split("/")[2]
             path = self.bridge.files.get(fid)
@@ -365,11 +419,12 @@ class WebHandler(BaseHTTPRequestHandler):
                     self.send(413, {"error": "file is empty or too large"})
                     return
                 name = urllib.parse.unquote(self.headers.get("X-Filename") or "file")
-                self.send(200, {"id": self.bridge.stage(name, self.rfile, n)})
+                batch = (q.get("batch") or [""])[0]
+                self.send(200, {"batch": self.bridge.stage(batch, name, self.rfile, n)})
             elif url.path == "/api/send":
                 body = self.json_body()
                 links = [str(u).strip() for u in body.get("links") or [] if sender.is_link(str(u).strip())]
-                jid = self.bridge.send(str(body.get("to")), [str(s) for s in body.get("files") or []], links)
+                jid = self.bridge.send(str(body.get("to")), str(body.get("batch") or ""), links)
                 self.send(200, {"id": jid})
             elif url.path == "/api/answer":
                 body = self.json_body()
@@ -379,6 +434,19 @@ class WebHandler(BaseHTTPRequestHandler):
                 self.send(404, {"error": "not found"})
         except ValueError as e:
             self.send(400, {"error": str(e)})
+
+
+class _Unseekable:
+    """zipfile streams (data descriptors) when the target can't seek, like a socket."""
+
+    def __init__(self, f):
+        self.f = f
+
+    def write(self, b):
+        return self.f.write(b)
+
+    def flush(self):
+        self.f.flush()
 
 
 class WebServer(ThreadingHTTPServer):
@@ -413,6 +481,8 @@ def run(args):
     addrs = lan_addresses() if args.bind == "0.0.0.0" else [args.bind]
     for ip in addrs or ["<this Mac's IP>"]:
         log(f"Open on any device on this Wi-Fi:  http://{ip}:{args.web_port}/#k={web.key}", "g")
+    if addrs:
+        print_qr(f"http://{addrs[0]}:{args.web_port}/#k={web.key}")
     host = socket.gethostname()
     log(f"                              or:  http://{host if host.endswith('.local') else host + '.local'}:"
         f"{args.web_port}/#k={web.key}", "dim")

@@ -15,7 +15,8 @@ from airdrop_re import bridge, dvzip, receiver
 
 @pytest.fixture
 def rig(tmp_path):
-    args = argparse.Namespace(name="Test Bridge", browse_seconds=1, no_wake=True, verbose=False)
+    args = argparse.Namespace(name="Test Bridge", browse_seconds=1, no_wake=True, verbose=False,
+                              out=str(tmp_path / "out"))
     b = bridge.Bridge(args)
 
     cert, key = receiver.ensure_cert(str(tmp_path / "certs"), "rsa")
@@ -146,10 +147,48 @@ def test_accepted_link_shows_up(rig):
     assert (last["kind"], last["url"], last["from"]) == ("link", "https://example.org/x", "Fake iPhone")
 
 
-def test_stage_strips_paths(rig):
-    b, _, wp = rig
+def stage(wp, name, data, batch=""):
     c = http.client.HTTPConnection("127.0.0.1", wp, timeout=10)
-    c.request("POST", "/api/stage", b"hello", {"X-Key": "sekrit", "X-Filename": "..%2F..%2Fevil.txt"})
-    sid = json.loads(c.getresponse().read())["id"]
-    path = b.staged[sid]
-    assert os.path.basename(path) == "evil.txt" and path.startswith(b.stage_dir)
+    c.request("POST", "/api/stage" + (f"?batch={batch}" if batch else ""), data,
+              {"X-Key": "sekrit", "X-Filename": name})
+    r = c.getresponse()
+    return r.status, json.loads(r.read())
+
+
+def test_stage_keeps_folders_and_refuses_escapes(rig):
+    b, _, wp = rig
+    status, body = stage(wp, "Trip%2Fday1%2Fa.jpg", b"A")
+    assert status == 200
+    batch = body["batch"]
+    assert stage(wp, "Trip%2Fnotes.txt", b"N", batch)[0] == 200
+    assert stage(wp, "solo.txt", b"S", batch)[0] == 200
+    root = b.batches[batch]
+    assert open(os.path.join(root, "Trip", "day1", "a.jpg"), "rb").read() == b"A"
+    assert sorted(os.listdir(root)) == ["Trip", "solo.txt"]
+    status, body = stage(wp, "..%2F..%2Fevil.txt", b"x", batch)
+    assert status == 400 and "unsafe" in body["error"]
+    assert stage(wp, "x.txt", b"x", "nope")[0] == 400
+
+
+def test_download_all_zip(rig, tmp_path):
+    import io
+    import zipfile
+    b, _, _ = rig
+    b.args.out = str(tmp_path)
+    for name, data in (("a.txt", b"one"), ("Folder/b.txt", b"two")):
+        p = tmp_path / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        b.on_file(str(p), {"sender": "Fake iPhone"})
+    buf = io.BytesIO()
+
+    class NoSeek:
+        def write(self, x):
+            return buf.write(x)
+
+        def flush(self):
+            pass
+    b.zip_all(NoSeek())
+    z = zipfile.ZipFile(io.BytesIO(buf.getvalue()))
+    assert sorted(z.namelist()) == ["Folder/b.txt", "a.txt"]
+    assert z.read("Folder/b.txt") == b"two"
